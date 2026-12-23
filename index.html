@@ -318,9 +318,9 @@
 <div class="embed-notice" id="embedNotice" hidden></div>
 
 <script src="./site-config.js"></script>
-<script src="./data/yt40.js"></script>
-<script src="./data/bili19.js"></script>
-<script src="./data/peppa.js"></script>
+<script src="./data/yt40.js?v=20261224"></script>
+<script src="./data/bili19.js?v=20261224"></script>
+<script src="./data/peppa.js?v=20261224"></script>
 <script>
 (function(){
 "use strict";
@@ -743,8 +743,9 @@ function setMode(mode, announce, forceTts){
   }
   /* 佩奇：没有逐句视频，线上不适用；有 AI 英音音轨就走本地，没有才退回朗读 */
   if(state.lib === "peppa"){
-    if(mode === "online") mode = epHasAudio() ? "local" : "tts";
-    if(mode === "local" && !epHasAudio()) mode = "tts";
+    var hasA = libHasAudio("peppa", state.ep || 0);
+    if(mode === "online") mode = hasA ? "local" : "tts";
+    if(mode === "local" && !hasA) mode = "tts";
   }
   var changed = state.mode !== mode;
   state.mode = mode;
@@ -1146,6 +1147,7 @@ function init(){
       return;
     }
     state.lib = r.lib;
+    state.ep = r.idx;
     $("emptyState").hidden = true;
     $("app").hidden = false;
     makeBars();
@@ -1184,7 +1186,9 @@ function init(){
       cur.episodes.forEach(function(e, i){ if(e.n === tgtN){ startIdx = i; hasN = true; } });
     }
   }
-  if(state.lib === "peppa" && modePref !== "tts") modePref = "tts";
+  /* 让 setMode 能按「这一集有没有音轨」判断，而不是看尚未加载的 state */
+  state.ep = startIdx;
+  if(state.lib === "peppa" && modePref !== "tts" && !libHasAudio("peppa", startIdx)) modePref = "tts";
   setMode(modePref, false);
   loadEpisode(startIdx, !hasN, false, startLine);
   setInterval(tick, 80);
