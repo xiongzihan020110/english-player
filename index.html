@@ -200,7 +200,9 @@
   body.embed .as-time{font-size:18px}
   body.embed .as-bars{height:16px}
   body.embed .as-top{font-size:11px}
-  body.embed .controls{padding:5px 8px;gap:5px;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
+  body.embed .controls{padding:5px 8px;gap:6px;flex-wrap:wrap;overflow-x:hidden;overflow-y:hidden;align-items:center}
+  body.embed .controls > *{flex:0 0 auto;white-space:nowrap}
+  body.embed .ctl-label{white-space:nowrap}
   body.embed .btn{height:30px;padding:0 8px;font-size:12px;border-radius:7px}
   body.embed select.ctl{height:30px;font-size:12px;padding:0 6px}
   body.embed .ctl-label{font-size:11px}
@@ -613,6 +615,11 @@ function buildOnlinePlayer(){
     ifr.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
     ifr.allowFullscreen = true;
     holder.appendChild(ifr);
+    /* 关键：YouTube 只有在收到 listening 握手后才会回 onReady / infoDelivery，否则命令发过去没人理 */
+    state.lastInfo = 0;
+    state.currentTime = curLine() ? curLine().s : 0;
+    [500, 1400, 2600, 4200, 6000].forEach(function(ms){ setTimeout(ytListen, ms); });
+    ifr.addEventListener("load", function(){ setTimeout(ytListen, 200); });
   }else if(state.lib === "bili" && ep.bvid){
     biliReload(curLine() ? curLine().s : 0, false);
   }else{
@@ -623,10 +630,18 @@ function ytSendRaw(msg){
   var f = $("ytPlayer");
   if(f && f.contentWindow) f.contentWindow.postMessage(msg, YT_ORIGIN);
 }
+function ytListen(){
+  if(state.ytReady) return;
+  var f = $("ytPlayer");
+  if(!f || !f.contentWindow) return;
+  try{
+    f.contentWindow.postMessage(JSON.stringify({ event: "listening", id: "ytPlayer", channel: "widget" }), YT_ORIGIN);
+  }catch(e){}
+}
 function ytCmd(func, args){
   args = args || [];
   var msg = JSON.stringify({ event: "command", func: func, args: args });
-  if(!state.ytReady){ state.pending.push(msg); return; }
+  if(!state.ytReady){ state.pending.push(msg); ytListen(); return; }
   ytSendRaw(msg);
 }
 window.addEventListener("message", function(ev){
@@ -636,11 +651,12 @@ window.addEventListener("message", function(ev){
   var data = null;
   try{ data = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data; }catch(e){ return; }
   if(!data) return;
-  if(data.event === "onReady"){
+  if(data.event === "onReady" || (data.event === "initialDelivery" && !state.ytReady)){
     state.ytReady = true;
     state.pending.forEach(function(m){ ytSendRaw(m); });
     state.pending = [];
     ytCmd("setPlaybackRate", [state.rate]);
+    showModeBadge("线上播放器已接管 · 点句即跳", false);
     return;
   }
   if(data.event === "onStateChange"){
@@ -920,9 +936,10 @@ function tick(){
     }
   }else{
     if(state.lib === "yt"){
+      /* 只有拿到过播放器回报（lastInfo>0）才做外推；否则把页面存活时长当成进度，会跳到 08:33 这种鬼时间 */
+      var gap = state.lastInfo ? (performance.now() - state.lastInfo) : 0;
       if(!state.estimate && state.lastInfo) state.currentTime = state.currentTime;
-      else state.currentTime = (state.seekTarget ? state.seekTarget.t : state.currentTime) + (performance.now() - state.lastInfo) / 1000 * state.rate;
-      var gap = performance.now() - state.lastInfo;
+      else if(state.lastInfo) state.currentTime = (state.seekTarget ? state.seekTarget.t : state.currentTime) + gap / 1000 * state.rate;
       if(!state.estimate && state.lastInfo && gap > 3000) state.estimate = true;
       $("fallbackBadge").hidden = !state.estimate;
       if(state.seekTarget && state.mode === "online"){
@@ -1130,12 +1147,30 @@ function init(){
   $("app").hidden = false;
   makeBars();
   bindEvents();
-  if(!YT || !YT.episodes || !YT.episodes.length){
+
+  /* 非嵌入模式也认 URL 参数：?lib=yt&n=03 —— 这样「打开当前笔记对应的精听」才能真正定位 */
+  var startLib = (qLib === "bili" || qLib === "yt" || qLib === "peppa") ? qLib
+    : ((!YT || !YT.episodes || !YT.episodes.length) ? "bili" : state.lib);
+  var dataOf = function(l){ return l === "bili" ? BILI : l === "peppa" ? PEPPA : YT; };
+  var dd = dataOf(startLib);
+  if(!dd || !dd.episodes || !dd.episodes.length){
     state.lib = "bili";
     $("libSwitch").querySelectorAll(".seg").forEach(function(b){ b.classList.toggle("active", b.dataset.lib === "bili"); });
+  }else{
+    state.lib = startLib;
+    $("libSwitch").querySelectorAll(".seg").forEach(function(b){ b.classList.toggle("active", b.dataset.lib === startLib); });
   }
+  var startIdx = 0, hasN = false;
+  if(qN !== null && qN !== ""){
+    var tgtN = parseInt(qN, 10);
+    var cur = dataOf(state.lib);
+    if(!isNaN(tgtN) && cur && cur.episodes){
+      cur.episodes.forEach(function(e, i){ if(e.n === tgtN){ startIdx = i; hasN = true; } });
+    }
+  }
+  if(state.lib === "peppa" && modePref !== "tts") modePref = "tts";
   setMode(modePref, false);
-  loadEpisode(0, true, false);
+  loadEpisode(startIdx, !hasN, false, startLine);
   setInterval(tick, 80);
 }
 
