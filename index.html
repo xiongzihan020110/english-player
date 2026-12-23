@@ -389,6 +389,18 @@ function mediaSrc(ep){
   if(!l.length) return "";
   return l[Math.min(state.srcTry || 0, l.length - 1)];
 }
+/* 本集是否有「带时间轴的音轨」：yt/bili 的本地音轨，以及佩奇的 AI 英音都算 */
+function epHasAudio(){
+  var e = episode(), ls = lines();
+  if(!e || !ls.length) return false;
+  return typeof ls[0].s === "number" && typeof ls[0].e === "number";
+}
+function libHasAudio(lib, idx){
+  var d = lib === "bili" ? BILI : lib === "peppa" ? PEPPA : YT;
+  if(!d || !d.episodes || !d.episodes.length) return false;
+  var e = d.episodes[Math.max(0, Math.min(idx || 0, d.episodes.length - 1))];
+  return !!(e && e.lines && e.lines.length && typeof e.lines[0].s === "number");
+}
 function videoPageUrl(ep){
   if(!ep) return "#";
   if(state.lib === "yt") return "https://www.youtube.com/watch?v=" + ep.videoId;
@@ -729,15 +741,18 @@ function setMode(mode, announce, forceTts){
     }
     return;
   }
-  /* 佩奇库只有「朗读」模式 */
-  if(state.lib === "peppa" && mode !== "tts") mode = "tts";
+  /* 佩奇：没有逐句视频，线上不适用；有 AI 英音音轨就走本地，没有才退回朗读 */
+  if(state.lib === "peppa"){
+    if(mode === "online") mode = epHasAudio() ? "local" : "tts";
+    if(mode === "local" && !epHasAudio()) mode = "tts";
+  }
   var changed = state.mode !== mode;
   state.mode = mode;
   document.body.classList.toggle("mode-local", mode === "local");
   document.body.classList.toggle("mode-online", mode === "online");
   document.body.classList.toggle("mode-tts", mode === "tts");
   $("modeSwitch").querySelectorAll(".seg").forEach(function(b){
-    b.hidden = (state.lib === "peppa") ? (b.dataset.mode !== "tts") : false;
+    b.hidden = (state.lib === "peppa") ? (b.dataset.mode === "online") : false;
     b.classList.toggle("active", b.dataset.mode === mode);
   });
   var wrap = $("playerWrap");
@@ -1023,7 +1038,8 @@ function switchLib(lib){
   stopSpeak();
   state.lib = lib;
   $("libSwitch").querySelectorAll(".seg").forEach(function(b){ b.classList.toggle("active", b.dataset.lib === lib); });
-  var want = (lib === "peppa") ? "tts" : (state.mode === "tts" ? "local" : state.mode);
+  var want = (lib === "peppa") ? (libHasAudio("peppa", 0) ? "local" : "tts") : "local";
+  if(lib !== "peppa" && state.mode === "online") want = "online";
   state.mode = "__force__"; // 强制重建播放器
   setMode(want, false);
   loadEpisode(0, true, false);
