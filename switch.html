@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>逐句复读机 · 双源外壳</title>
+<style>
+  [hidden]{display:none !important}
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC","Source Han Sans SC",system-ui,-apple-system,sans-serif;
+    font-size:12px;line-height:1.4;color:#333a45;background:#f2f3f5;overflow:hidden;
+  }
+  .shell{height:100%;display:flex;flex-direction:column}
+  .bar{
+    height:32px;flex:0 0 32px;display:flex;align-items:center;gap:8px;
+    padding:0 10px;background:#eceef1;border-bottom:1px solid #d9dde3;
+    font-size:12px;box-shadow:none;
+  }
+  .bar .label{color:#5b6470;white-space:nowrap}
+  .caps{display:flex;gap:6px;align-items:center}
+  .pill{
+    border:1px solid #c4cad2;background:#f6f7f9;color:#5b6470;border-radius:999px;
+    padding:3px 10px;font-size:12px;font-family:inherit;cursor:pointer;white-space:nowrap;
+  }
+  .pill.active{background:#2dd4a7;border-color:#2dd4a7;color:#0f1115}
+  .pill:disabled{opacity:.45;cursor:not-allowed}
+  .msg{color:#b07a1e;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .dot{margin-left:auto;flex:0 0 8px;width:8px;height:8px;border-radius:50%;background:#9aa2ad}
+  .dot.online,.dot.local{background:#22c55e}
+  .dot.probing{background:#9aa2ad}
+  .dot.down{background:#e0533f}
+  iframe#player{width:100%;height:calc(100% - 32px);border:0;display:block;background:#0f1115}
+  .notice{height:calc(100% - 32px);display:flex;align-items:center;justify-content:center;padding:20px;color:#5b6470;font-size:13px;text-align:center}
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="bar">
+    <span class="label">源：</span>
+    <div class="caps">
+      <button type="button" class="pill" id="pillOnline">线上 GitHub</button>
+      <button type="button" class="pill" id="pillLocal">本地</button>
+    </div>
+    <span class="msg" id="msg" hidden></span>
+    <span class="dot" id="dot" title="连通状态"></span>
+  </div>
+  <iframe id="player" title="逐句复读机" allow="autoplay; fullscreen; encrypted-media; picture-in-picture"></iframe>
+  <div class="notice" id="notice" hidden></div>
+</div>
+<script>
+(function(){
+  "use strict";
+
+  var ONLINE_URL = "https://xiongzihan020110.github.io/english-player/index.html";
+  var LOCAL_URL  = "http://127.0.0.1:8848/index.html";
+  var PROBE_TIMEOUT = 2500;
+
+  var iframe     = document.getElementById("player");
+  var pillOnline = document.getElementById("pillOnline");
+  var pillLocal  = document.getElementById("pillLocal");
+  var msg        = document.getElementById("msg");
+  var dot        = document.getElementById("dot");
+  var notice     = document.getElementById("notice");
+
+  /* ---------- 参数解析（lib/n/embed，mode 作为初始偏好） ---------- */
+  var params = new URLSearchParams(location.search);
+  var qLib  = params.get("lib");
+  var qN    = params.get("n");
+  var qMode = params.get("mode");
+  var libOk = (qLib === "yt" || qLib === "bili");
+  var nNum  = parseInt(qN, 10);
+  var nOk   = !isNaN(nNum);
+
+  var secure = location.protocol === "https:";
+  var current = null;
+  var saved = null;
+  var storageKey = null;
+
+  function showNotice(text){
+    iframe.hidden = true;
+    notice.hidden = false;
+    notice.textContent = text;
+  }
+
+  if(!libOk || !nOk){
+    var why = !libOk
+      ? "参数 lib 只能取 yt / bili（收到：" + (qLib || "缺失") + "）"
+      : "参数 n 缺失或不是数字（收到：" + (qN || "缺失") + "）";
+    showNotice("参数有误：" + why + "。正确形式示例：?lib=yt&n=01&embed=1。");
+    return;
+  }
+
+  storageKey = "switch:" + qLib + ":" + String(nNum).padStart(2, "0");
+  try { saved = localStorage.getItem(storageKey); } catch(e){ saved = null; }
+  if(saved !== "online" && saved !== "local") saved = null;
+
+  /* URL 上的 mode=online|local 作为初始偏好；其它取值忽略 */
+  var initialPref = (qMode === "online" || qMode === "local") ? qMode : null;
+
+  /* 混合内容防护：https 页面无法嵌入 http://127.0.0.1 */
+  if(secure){
+    pillLocal.disabled = true;
+    pillLocal.title = "线上页面无法嵌入本地 http 地址";
+  }
+
+  function buildQuery(mode){
+    var q = new URLSearchParams();
+    q.set("lib", qLib);
+    q.set("n", qN);
+    q.set("embed", "1");
+    q.set("mode", mode);
+    return q.toString();
+  }
+
+  function childURL(src){
+    return src === "local"
+      ? LOCAL_URL  + "?" + buildQuery("local")
+      : ONLINE_URL + "?" + buildQuery("online");
+  }
+
+  function setDot(state){
+    dot.className = "dot " + state;
+    dot.title = state === "online" ? "线上连通"
+      : state === "local" ? "本地连通"
+      : state === "probing" ? "探活中" : "当前源不通";
+  }
+
+  function renderCaps(){
+    pillOnline.classList.toggle("active", current === "online");
+    pillLocal.classList.toggle("active", current === "local");
+  }
+
+  function savePref(src){
+    try { localStorage.setItem(storageKey, src); } catch(e){}
+  }
+
+  function loadSource(src){
+    current = src;
+    msg.hidden = true;
+    iframe.src = childURL(src);
+    if(src === "local"){ setDot("local"); }
+    else { setDot("probing"); probeOnline(); }
+    iframe.hidden = false;
+    notice.hidden = true;
+    renderCaps();
+  }
+
+  function probeSignal(){
+    if(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"){
+      return { signal: AbortSignal.timeout(PROBE_TIMEOUT) };
+    }
+    var ctrl = new AbortController();
+    var timer = setTimeout(function(){ ctrl.abort(); }, PROBE_TIMEOUT);
+    return { signal: ctrl.signal, clear: function(){ clearTimeout(timer); } };
+  }
+
+  function probeOnline(onDone){
+    var p = probeSignal();
+    fetch(ONLINE_URL, { mode: "no-cors", signal: p.signal })
+      .then(function(){
+        if(p.clear) p.clear();
+        setDot("online");
+        if(onDone) onDone(true);
+      })
+      .catch(function(){
+        if(p.clear) p.clear();
+        setDot("down");
+        if(onDone) onDone(false);
+      });
+  }
+
+  function start(){
+    /* 初始偏好：URL mode > 本地记忆；安全上下文下本地不可用，退回线上 */
+    var pref = initialPref || saved;
+    if(pref === "local" && !secure){
+      loadSource("local");
+      return;
+    }
+    if(pref === "online" || secure){
+      loadSource("online");
+      return;
+    }
+
+    /* 无偏好：默认优先线上 */
+    setDot("probing");
+    probeOnline(function(ok){
+      if(ok){
+        loadSource("online");
+      } else {
+        loadSource("local");
+        msg.hidden = false;
+        msg.textContent = "线上不可用，已切本地";
+      }
+    });
+  }
+
+  pillOnline.addEventListener("click", function(){
+    savePref("online");
+    loadSource("online");
+  });
+  pillLocal.addEventListener("click", function(){
+    if(secure) return;
+    savePref("local");
+    loadSource("local");
+  });
+
+  start();
+})();
+</script>
+</body>
+</html>
